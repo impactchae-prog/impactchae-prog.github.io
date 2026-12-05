@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171d26">
+  <meta name="description" content="PC에서 올린 바탕달력과 메모를 태블릿에서 조회합니다.">
+  <title>바탕달력 · 태블릿 조회</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script src="https://accounts.google.com/gsi/client" async></script>
+  <script src="./app.mjs" type="module"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="frame header-inner">
+      <div class="identity">
+        <img src="./icon.svg" alt="" width="38" height="38">
+        <div><span class="brand">바탕달력</span><span class="brand-subtitle">태블릿 · 조회 전용</span></div>
+      </div>
+      <div class="header-actions">
+        <button type="button" id="search-open" class="quiet" disabled>검색</button>
+        <button type="button" id="stickies-open" class="quiet" disabled>스티커</button>
+        <button type="button" id="history-open" class="quiet" disabled>이력</button>
+        <button type="button" id="connection-open" class="primary">Google 연결</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="frame">
+    <section class="calendar" aria-labelledby="calendar-title">
+      <div class="calendar-heading">
+        <div>
+          <h1 id="calendar-title"></h1>
+          <p class="calendar-range" id="calendar-range"></p>
+        </div>
+        <div class="date-navigation" role="group" aria-label="달력 날짜 이동">
+          <button type="button" id="previous">이전 주</button>
+          <button type="button" id="today">오늘</button>
+          <button type="button" id="next">다음 주</button>
+          <button type="button" id="jump-open" class="quiet">날짜 이동</button>
+        </div>
+      </div>
+
+      <div class="display-toolbar">
+        <div class="calendar-modes" role="group" aria-label="달력 보기">
+          <button type="button" id="continuous" aria-pressed="true">이어보기</button>
+          <button type="button" id="month" aria-pressed="false">월 보기</button>
+        </div>
+        <div class="week-options" role="group" aria-label="이어보기 주 수">
+          <button type="button" data-weeks="3" aria-label="3주 보기" aria-pressed="false">3주</button>
+          <button type="button" data-weeks="4" aria-label="4주 보기" aria-pressed="false">4주</button>
+          <button type="button" data-weeks="5" aria-label="5주 보기" aria-pressed="true">5주</button>
+          <button type="button" data-weeks="6" aria-label="6주 보기" aria-pressed="false">6주</button>
+          <button type="button" data-weeks="7" aria-label="7주 보기" aria-pressed="false">7주</button>
+        </div>
+        <div class="zoom-options" role="group" aria-label="달력 확대와 축소">
+          <button type="button" id="zoom-out" aria-label="축소">−</button>
+          <output id="zoom-level" aria-live="polite">100%</output>
+          <button type="button" id="zoom-in" aria-label="확대">+</button>
+        </div>
+      </div>
+
+      <div id="connection-status" class="status" role="status">
+        <span id="status-icon" class="status-dot" aria-hidden="true"></span>
+        <div>
+          <strong id="status-label">연결 상태 확인 중</strong>
+          <p id="status-message"></p>
+        </div>
+        <button type="button" id="refresh" hidden>새로 고침</button>
+      </div>
+
+      <p id="calendar-empty" class="calendar-empty" hidden>PC의 바탕달력에서 ‘갤럭시탭 조회’를 연결하고 사본을 올린 다음, 이 태블릿을 같은 Google 계정으로 연결하세요.</p>
+      <div class="calendar-scroll" id="calendar-scroll" role="region" aria-label="달력 날짜 목록">
+        <div class="calendar-grid" id="calendar-grid"></div>
+      </div>
+      <p class="coverage" id="coverage" hidden></p>
+    </section>
+  </main>
+
+  <dialog id="connection-dialog" aria-labelledby="connection-title">
+    <div class="dialog-heading">
+      <h2 id="connection-title">Google 연결</h2>
+      <form method="dialog"><button type="submit" class="quiet">닫기</button></form>
+    </div>
+    <p id="connection-explanation">PC에서 올린 사본을 가져올 Google 계정으로 연결하세요.</p>
+    <p id="connected-account" class="account-label" hidden></p>
+    <form id="connection-form">
+      <details id="client-settings">
+        <summary>웹 OAuth 클라이언트 설정</summary>
+        <label for="client-id">Google 웹 OAuth 클라이언트 ID</label>
+        <input id="client-id" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="…apps.googleusercontent.com">
+        <p class="subtle">Google Cloud에서 이 사이트 주소를 JavaScript 오리진으로 승인한 웹 클라이언트 ID를 입력하세요.</p>
+      </details>
+      <p id="connection-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="submit" class="primary" id="authorize">Google 계정 연결</button>
+        <button type="button" id="disconnect" hidden>이 기기에서 로그아웃</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="jump-dialog" aria-labelledby="jump-title">
+    <div class="dialog-heading">
+      <h2 id="jump-title">날짜 이동</h2>
+      <form method="dialog"><button type="submit" class="quiet">닫기</button></form>
+    </div>
+    <form id="jump-form">
+      <label for="jump-value">날짜</label>
+      <input id="jump-value" type="text" autocomplete="off" placeholder="YYYY-MM-DD" maxlength="10" aria-describedby="jump-format" required autofocus>
+      <p class="subtle" id="jump-format">연도-월-일 형식으로 입력하세요.</p>
+      <p class="form-error" id="jump-error" role="alert" hidden>실제 달력에 있는 날짜를 입력하세요.</p>
+      <button type="submit" class="primary">이 날짜로 이동</button>
+    </form>
+  </dialog>
+
+  <dialog id="day-dialog" aria-labelledby="day-title">
+    <div class="dialog-heading">
+      <h2 id="day-title"></h2>
+      <form method="dialog"><button type="submit" class="quiet">닫기</button></form>
+    </div>
+    <div id="day-content"></div>
+  </dialog>
+
+  <dialog id="search-dialog" aria-labelledby="search-title">
+    <div class="dialog-heading">
+      <h2 id="search-title">메모와 일정 검색</h2>
+      <form method="dialog"><button type="submit" class="quiet">닫기</button></form>
+    </div>
+    <form id="search-form" class="search-form" role="search">
+      <label class="visually-hidden" for="search-query">검색어</label>
+      <input id="search-query" type="search" autocomplete="off" placeholder="메모, 일정, 학교 또는 과목" required autofocus>
+      <button type="submit" class="primary">검색</button>
+    </form>
+    <div id="search-results" aria-live="polite"></div>
+  </dialog>
+
+  <dialog id="stickies-dialog" aria-labelledby="stickies-title">
+    <div class="dialog-heading">
+      <h2 id="stickies-title">스티커</h2>
+      <form method="dialog"><button type="submit" class="quiet">닫기</button></form>
+    </div>
+    <div id="stickies-content"></div>
+  </dialog>
+
+  <dialog id="history-dialog" aria-labelledby="history-title">
+    <div class="dialog-heading">
+      <h2 id="history-title">메모 이력</h2>
+      <form method="dialog"><button type="submit" class="quiet">닫기</button></form>
+    </div>
+    <div id="history-content"></div>
+  </dialog>
+  <noscript>태블릿 달력을 이용하려면 브라우저에서 JavaScript를 켜 주세요.</noscript>
+</body>
+</html>
