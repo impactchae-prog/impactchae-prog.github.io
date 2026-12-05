@@ -147,7 +147,9 @@ export function noteFor(snapshot, key) {
 
 export function itemsFor(snapshot, key) {
   const items = snapshot?.days[key]?.items ?? [];
-  return snapshot?.view.hideCompleted ? items.filter(item => item.kind !== 'activity' || !item.completed) : items;
+  const visible = snapshot?.view.hideCompleted ? items.filter(item => item.kind !== 'activity' || !item.completed) : items;
+  // Early PC snapshots used null when a Google event had no school tag.
+  return visible.map(item => item.school === null ? { ...item, school: '' } : item);
 }
 
 export function arrangeExams(days) {
@@ -229,7 +231,8 @@ function noteValid(note) {
 }
 
 function itemValid(item) {
-  return object(item) && has(item, ['key', 'label', 'details', 'school'], string)
+  return object(item) && has(item, ['key', 'label', 'details'], string)
+    && has(item, ['school'], value => value === null || string(value))
     && string(item.kind) && Object.hasOwn(kinds, item.kind) && color(item.color) && color(item.ink)
     && has(item, ['allDay', 'completed'], boolean) && Array.isArray(item.subjects) && item.subjects.every(string);
 }
