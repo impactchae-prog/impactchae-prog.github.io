@@ -56,9 +56,11 @@
           <button type="button" data-weeks="7" aria-label="7주 보기" aria-pressed="false">7주</button>
         </div>
         <div class="zoom-options" role="group" aria-label="달력 확대와 축소">
+          <button type="button" id="fit-week" aria-pressed="true">한 주 맞춤</button>
           <button type="button" id="zoom-out" aria-label="축소">−</button>
           <output id="zoom-level" aria-live="polite">100%</output>
           <button type="button" id="zoom-in" aria-label="확대">+</button>
+          <button type="button" id="reset-view" class="quiet" title="이 기기의 보기 설정을 지우고 PC 설정 사용">PC 기준</button>
         </div>
       </div>
 
@@ -67,6 +69,7 @@
         <div>
           <strong id="status-label">연결 상태 확인 중</strong>
           <p id="status-message"></p>
+          <p id="google-age" hidden></p>
         </div>
         <button type="button" id="refresh" hidden>새로 고침</button>
       </div>
@@ -129,9 +132,17 @@
       <form method="dialog"><button type="submit" class="quiet">닫기</button></form>
     </div>
     <form id="search-form" class="search-form" role="search">
-      <label class="visually-hidden" for="search-query">검색어</label>
-      <input id="search-query" type="search" autocomplete="off" placeholder="메모, 일정, 학교 또는 과목" required autofocus>
-      <button type="submit" class="primary">검색</button>
+      <div class="search-line">
+        <label class="visually-hidden" for="search-query">검색어</label>
+        <input id="search-query" type="search" autocomplete="off" placeholder="메모, 일정, 학교 또는 과목" required autofocus>
+        <button type="submit" class="primary">검색</button>
+      </div>
+      <div class="search-line search-filters">
+        <label>시작일<input type="date" id="search-from" min="1900-01-01" max="9999-12-31"></label>
+        <label>종료일<input type="date" id="search-to" min="1900-01-01" max="9999-12-31"></label>
+        <label class="past-first"><input type="checkbox" id="past-first">과거 우선</label>
+      </div>
+      <p id="search-coverage" class="subtle"></p>
     </form>
     <div id="search-results" aria-live="polite"></div>
   </dialog>

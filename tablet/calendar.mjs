@@ -55,6 +55,44 @@ export function formatTimestamp(value) {
   return value ? timestamp.format(new Date(value)) : '';
 }
 
+export function googleAge(value, now = Date.now()) {
+  if (!value) return { label: 'Google 일정 수신 기록 없음', stale: true };
+  const minutes = Math.floor((now - Date.parse(value)) / 60_000);
+  const elapsed = minutes < -5 ? '기기 시각 확인' : minutes < 1 ? '방금'
+    : minutes < 60 ? minutes + '분 전' : minutes < 1440 ? Math.floor(minutes / 60) + '시간 전'
+    : Math.floor(minutes / 1440) + '일 전';
+  return { label: 'Google 일정 확인 ' + formatTimestamp(value) + ' (' + elapsed + ')',
+    stale: minutes >= 120 || minutes < -5 };
+}
+
+export function googleCoverage(snapshot) {
+  if (!snapshot?.googleUpdatedUtc) return null;
+  let { googleDateFrom: from, googleDateTo: to } = snapshot;
+  const estimated = from === undefined && to === undefined;
+  if (estimated) {
+    // Old snapshots lack the PC time zone. Keep only dates common to the
+    // possible sync days in UTC−12 through UTC+14, including leap years.
+    const day = Date.parse(snapshot.googleUpdatedUtc);
+    function shifted(hours, years) {
+      const date = new Date(day + hours * 3_600_000);
+      const month = date.getUTCMonth();
+      date.setUTCFullYear(date.getUTCFullYear() + years);
+      if (month !== date.getUTCMonth()) date.setUTCDate(0);
+      return dateKey(date);
+    }
+    from = shifted(14, -2);
+    to = shifted(-12, 1);
+  }
+  if (!from || !to) return null;
+  if (from < snapshot.dateFrom) from = snapshot.dateFrom;
+  if (to > snapshot.dateTo) to = snapshot.dateTo;
+  return from <= to ? { from, to, estimated } : null;
+}
+
+export function googleCovered(coverage, key) {
+  return Boolean(coverage && key >= coverage.from && key <= coverage.to);
+}
+
 function addDays(date, days) {
   return new Date(date.getTime() + days * dayMs);
 }
@@ -96,11 +134,11 @@ function calendarWeek(week, mondayFirst, month) {
   };
 }
 
-export function createWeekWindow(focusKey, view) {
+export function createWeekWindow(focusKey, view, startAtFirstWeek = false) {
   const base = weekStart(firstDate, view.mondayFirst).getTime();
   const total = Math.floor((lastDate - base) / weekMs) + 1;
   const focus = Math.floor((parseDate(focusKey) - base) / weekMs);
-  const pastWeeks = Math.max(0, Math.min(view.pastWeeks, view.rows - 1));
+  const pastWeeks = startAtFirstWeek ? 0 : Math.max(0, Math.min(view.pastWeeks, view.rows - 1));
   const first = Math.max(0, focus - pastWeeks);
   return { base, total, mondayFirst: view.mondayFirst, origin: first, first, end: Math.min(total, first + view.rows) };
 }
@@ -145,11 +183,35 @@ export function noteFor(snapshot, key) {
   return snapshot?.notes[key];
 }
 
+function displayItem(item) {
+  let label = item.label;
+  let details = item.details;
+  let allDay = item.allDay;
+  const plain = details.replace(/^[•○─]\s*/, '').trim();
+  if (plain === label.trim()) details = '';
+  if (item.kind === 'activity') label = label.replace(/^([0-2]\d:[0-5]\d)\s+\1(?=\s|$)/, '$1');
+  if (item.kind === 'math' || item.kind === 'preparation') {
+    const timePrefix = /^((?:[01]\d|2[0-3]):[0-5]\d(?:, (?:[01]\d|2[0-3]):[0-5]\d)*) /;
+    const base = label.replace(timePrefix, '');
+    if (timePrefix.test(label) || /(?:^|[\s·,])(?:[01]\d|2[0-3]):[0-5]\d\b/.test(plain)) allDay = false;
+    if (base && plain.startsWith(base + ' · ') && !plain.includes('\n')) {
+      const parts = plain.slice(base.length + 3).split(' · ');
+      if (timePrefix.exec(parts[0] + ' ')?.[1] === parts[0]) {
+        if (label === base) label = parts[0] + ' ' + base;
+        if (label.startsWith(parts[0] + ' ')) parts.shift();
+      }
+      details = parts.join(' · ');
+    }
+  }
+  return { ...item, label, details, school: item.school ?? '', allDay };
+}
+
 export function itemsFor(snapshot, key) {
   const items = snapshot?.days[key]?.items ?? [];
   const visible = snapshot?.view.hideCompleted ? items.filter(item => item.kind !== 'activity' || !item.completed) : items;
-  // Early PC snapshots used null when a Google event had no school tag.
-  return visible.map(item => item.school === null ? { ...item, school: '' } : item);
+  // Older PC snapshots can include duplicated time prefixes, identical detail
+  // lines, or allDay on timed math and preparation rows.
+  return visible.map(displayItem);
 }
 
 export function arrangeExams(days) {
@@ -177,7 +239,7 @@ export function arrangeExams(days) {
   return { spans: placed, lanes };
 }
 
-export function findEntries(snapshot, query) {
+export function findEntries(snapshot, query, { from, to, pastFirst = false } = {}) {
   const terms = query.trim().toLocaleLowerCase('ko-KR').split(/\s+/).filter(Boolean);
   if (!snapshot || !terms.length) return [];
   const today = todayKey();
@@ -185,15 +247,18 @@ export function findEntries(snapshot, query) {
   const results = [];
   const matches = value => terms.every(term => value.toLocaleLowerCase('ko-KR').includes(term));
   for (const key of keys) {
+    if ((from && key < from) || (to && key > to) || !browseDate(key)) continue;
     const note = noteFor(snapshot, key);
     if (note?.text && matches(key + ' ' + note.text))
       results.push({ key, title: '메모', detail: note.text });
     for (const item of itemsFor(snapshot, key)) {
-      if (matches([key, item.label, item.details, item.school, ...item.subjects].join(' ')))
-        results.push({ key, title: item.label, detail: [item.school, item.details].filter(Boolean).join(' · ') });
+      if (matches([key, item.label, item.details, item.school, ...item.subjects].join(' '))) {
+        const school = item.label.includes(item.school) ? '' : item.school;
+        results.push({ key, title: item.label, detail: [school, item.details].filter(Boolean).join(' · ') });
+      }
     }
   }
-  return results.sort((a, b) => Number(b.key >= today) - Number(a.key >= today) ||
+  return results.sort((a, b) => (pastFirst ? -1 : 1) * (Number(b.key >= today) - Number(a.key >= today)) ||
     (a.key >= today ? a.key.localeCompare(b.key) : b.key.localeCompare(a.key)));
 }
 
@@ -241,6 +306,10 @@ export function validSnapshot(value) {
   return object(value) && value.format === 'DesktopAgenda.TabletSnapshot' && value.version === 1
     && string(value.generation) && /^(?:[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i.test(value.generation)
     && utc(value.createdUtc) && nullableUtc(value.googleUpdatedUtc)
+    && ((!Object.hasOwn(value, 'googleDateFrom') && !Object.hasOwn(value, 'googleDateTo'))
+      || (value.googleDateFrom === null && value.googleDateTo === null)
+      || (Boolean(parseDate(value.googleDateFrom)) && Boolean(parseDate(value.googleDateTo))
+        && value.googleDateFrom <= value.googleDateTo))
     && Boolean(parseDate(value.dateFrom)) && Boolean(parseDate(value.dateTo)) && value.dateFrom <= value.dateTo
     && viewValid(value.view) && calendarMap(value.notes, noteValid)
     && calendarMap(value.days, day => object(day) && string(day.lunar) && Array.isArray(day.items) && day.items.every(itemValid))

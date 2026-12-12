@@ -73,7 +73,7 @@ h3 { font-size: 1rem; }
 .calendar-range { margin-top: .35rem; }
 .display-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1.125rem; margin-block: 1.1rem .9rem; }
 .week-options button, .zoom-options button { min-width: 44px; padding-inline: .55rem; }
-.zoom-options { margin-inline-start: auto; }
+.zoom-options { margin-inline-start: auto; flex-wrap: wrap; }
 .zoom-options output { min-width: 3.3rem; text-align: center; font-size: .875rem; font-variant-numeric: tabular-nums; }
 .status {
   display: grid;
@@ -88,6 +88,7 @@ h3 { font-size: 1rem; }
 }
 .status strong { display: block; font-size: .9rem; }
 .status p { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.status #google-age.stale { color: #ffd19d; font-weight: 650; }
 .status-dot { width: .55rem; height: .55rem; border-radius: 50%; background: #9aaec2; }
 .status-dot[data-phase="ready"] { background: var(--accent); }
 .status-dot:is([data-phase="stale"], [data-phase="expired"], [data-phase="error"]) { background: #f3be8a; }
@@ -127,6 +128,10 @@ h3 { font-size: 1rem; }
   font-size: var(--grid-size);
 }
 .calendar-grid.week-numbers { --columns: 2.1rem repeat(7, minmax(var(--cell-min), 1fr)); --week-width: 2.45rem; }
+.calendar-grid.fit-week { min-width: 0; --columns: repeat(7, minmax(0, 1fr)); }
+.calendar-grid.fit-week.week-numbers { --columns: 1.65rem repeat(7, minmax(0, 1fr)); }
+.fit-week .week-row { min-width: 0; }
+.fit-week .weekday { padding-inline: .1rem; }
 .week-row { display: grid; grid-column: 1 / -1; grid-template-columns: var(--columns); gap: .35rem; position: relative; }
 .week-caption { display: flex; align-items: center; flex-wrap: wrap; gap: .2rem .7rem; grid-column: 1 / -1; grid-row: 2; padding: .15rem .45rem; font-size: .875rem; }
 .week-caption strong { color: var(--first-ink, #a9efd9); }
@@ -222,6 +227,9 @@ h3 { font-size: 1rem; }
   opacity: .87;
   font-size: .8125em;
   white-space: nowrap;
+  max-width: calc(100% - .5rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .completed { text-decoration: line-through; }
 .coverage { margin-top: .65rem; }
@@ -247,7 +255,13 @@ dialog summary { cursor: pointer; display: list-item; align-content: center; }
 .subtle, .form-error { margin-block: .5rem; font-size: .9rem; }
 .account-label { margin-top: .6rem; overflow-wrap: anywhere; }
 .form-error { color: #ffc5ad; }
-.search-form { display: flex; gap: .4rem; margin-bottom: .75rem; }
+.search-line, .search-filters .past-first { display: flex; gap: .4rem; align-items: center; }
+.search-filters { flex-wrap: wrap; align-items: flex-end; }
+.search-filters label { flex: 1 1 9rem; font-size: .875rem; margin-bottom: 0; }
+.search-filters .past-first { flex: 0 0 auto; }
+.past-first input { width: 1.1rem; margin: 0; }
+#search-more { width: 100%; margin-top: .8rem; }
+.result-list > li, .result-list button > * { min-width: 0; overflow-wrap: anywhere; }
 .result-list, .detail-list { display: grid; gap: .6rem; list-style: none; padding: 0; margin-block: .65rem 0; }
 .result-list button { display: grid; width: 100%; gap: .18rem; justify-content: stretch; text-align: start; white-space: normal; }
 .result-list small, .detail-list small { color: var(--muted); font-size: .85rem; }
@@ -267,6 +281,13 @@ dialog summary { cursor: pointer; display: list-item; align-content: center; }
 .history-diff dd { margin: .22rem 0 .65rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
+@media (max-width: 55rem) {
+  .fit-week, .fit-week .week-row { column-gap: .2rem; }
+  .fit-week .day-cell { padding-inline: .2rem; }
+  .fit-week .day-number { font-size: min(var(--day-size), 1.1rem); }
+  .fit-week .day-top { gap: .15rem; }
+  .fit-week .lunar { font-size: .7rem; }
+}
 @media (max-width: 45rem) {
   .header-inner { align-items: start; }
   .header-actions { width: 100%; }

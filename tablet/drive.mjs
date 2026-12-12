@@ -82,7 +82,7 @@ export function createReaderSession({ cache, reader = createDriveReader, now = D
   let active = null;
   let pending = null;
   let cacheQueue = Promise.resolve();
-  let lastKnownKey = null;
+  let epoch = null;
 
   function show(changes) {
     state = { ...state, ...changes };
@@ -104,6 +104,25 @@ export function createReaderSession({ cache, reader = createDriveReader, now = D
     return revision;
   }
 
+  function hideAccount(message = '다른 창에서 Google 연결을 변경했습니다. 다시 연결해 주세요.') {
+    reset();
+    epoch = null;
+    show({ phase: 'disconnected', account: null, snapshot: null, verifiedAt: null, message });
+  }
+
+  // A suspended tab can miss notifications. Check again on resume and before
+  // each network refresh. Cached writes also check inside their own transaction.
+  async function checkAccount() {
+    const request = revision;
+    if (epoch === null && state.phase !== 'connecting') return true;
+    const current = await cacheTask(() => cache.current(epoch)).catch(() => null);
+    if (request !== revision) return false;
+    if (current === null) hideAccount('이 기기의 계정을 확인하지 못했습니다. 저장소 설정을 확인하고 다시 연결해 주세요.');
+    else if (!current) hideAccount();
+    return current;
+  }
+  cache.onChange(() => { void checkAccount(); });
+
   function failed(error) {
     if (error.status === 401) {
       connection = null;
@@ -120,7 +139,9 @@ export function createReaderSession({ cache, reader = createDriveReader, now = D
     const request = revision;
     const record = await cacheTask(() => cache.last()).catch(() => null);
     if (revision !== request || state.phase !== 'disconnected' || !record || record.clientId !== clientId) return;
-    lastKnownKey = record.key;
+    if (record.key !== accountKey(clientId, record.account?.id)) return;
+    epoch = record.epoch;
+    if (!await checkAccount() || request !== revision) return;
     show({
       phase: 'cached', account: record.account, snapshot: validSnapshot(record.snapshot) ? record.snapshot : null,
       verifiedAt: record.verifiedAt, message: '',
@@ -130,7 +151,11 @@ export function createReaderSession({ cache, reader = createDriveReader, now = D
   function start() {
     const request = reset();
     show({ phase: 'connecting', account: null, snapshot: null, verifiedAt: null, message: '' });
-    void cacheTask(() => cache.deactivate()).catch(() => {});
+    epoch = null;
+    void cacheTask(async () => {
+      const next = await cache.deactivate();
+      if (request === revision) epoch = next;
+    }).catch(() => failConnection(request, '이 기기의 계정 전환을 확인하지 못했습니다. 저장소 설정을 확인하세요.'));
     return request;
   }
 
@@ -153,15 +178,10 @@ export function createReaderSession({ cache, reader = createDriveReader, now = D
       const account = await drive.account(controller.signal);
       if (revision !== request) return;
       const key = accountKey(clientId, account.id);
-      const record = await cacheTask(async () => {
-        if (revision !== request) return null;
-        const stored = await cache.read(key);
-        if (revision !== request) return null;
-        await cache.activate(key);
-        return stored;
-      }).catch(() => null);
-      if (revision !== request) return;
-      lastKnownKey = key;
+      const activation = await cacheTask(() => isConnecting(request) ? cache.activate(key, epoch) : null);
+      if (!isConnecting(request)) return;
+      if (!activation) return hideAccount();
+      const { record } = activation;
       connection = { drive, key, clientId, expires: now() + Math.max(0, Number(seconds) || 0) * 1000 };
       show({
         phase: 'loading', account, snapshot: validSnapshot(record?.snapshot) ? record.snapshot : null,
@@ -175,7 +195,8 @@ export function createReaderSession({ cache, reader = createDriveReader, now = D
     }
   }
 
-  function refresh() {
+  async function refresh() {
+    if (!await checkAccount()) return;
     if (!connection || pending) return pending;
     if (now() >= connection.expires) {
       connection = null;
@@ -203,10 +224,11 @@ export function createReaderSession({ cache, reader = createDriveReader, now = D
         const record = { key, clientId, account: state.account, snapshot, verifiedAt };
         const stored = await cacheTask(async () => {
           if (revision !== request) return false;
-          await cache.write(record);
-          return true;
-        }).catch(() => false);
+          return cache.write(record, epoch);
+        }).catch(() => null);
         if (revision !== request) return;
+        if (stored === false) return hideAccount();
+        if (!stored && !await checkAccount()) return;
         show({
           phase: skipped ? 'stale' : 'ready',
           snapshot: state.snapshot?.generation === snapshot.generation ? state.snapshot : snapshot, verifiedAt,
@@ -229,18 +251,17 @@ export function createReaderSession({ cache, reader = createDriveReader, now = D
 
   async function disconnect() {
     const request = reset();
-    const key = lastKnownKey;
-    lastKnownKey = null;
     show({ phase: 'disconnected', account: null, snapshot: null, verifiedAt: null, message: '' });
     try {
-      await cacheTask(() => cache.clear(key));
+      await cacheTask(() => cache.clear(epoch));
+      if (revision === request) epoch = null;
     } catch {
       if (revision === request) show({ message: '이 기기의 오프라인 사본을 지우지 못했습니다.' });
     }
   }
 
   return {
-    restore, start, failConnection, isConnecting, authorize, refresh, disconnect,
+    restore, start, failConnection, isConnecting, authorize, refresh, checkAccount, disconnect,
     get state() { return state; },
     get connected() { return connection !== null; },
   };
@@ -268,31 +289,65 @@ export function createSnapshotCache() {
     });
   }
   const activeKey = 'active';
+  const epochKey = 'epoch';
+  const notice = 'DesktopAgendaTablet.accountChange';
+  let channel;
+  try { channel = new BroadcastChannel(notice); } catch { /* Storage event fallback below. */ }
+
+  function withEpoch(mode, operation) {
+    return transaction(mode, (store, result) => {
+      const request = store.get(epochKey);
+      request.onsuccess = () => operation(store, result, request.result ?? 0);
+    });
+  }
+
+  async function invalidate(clear, expected) {
+    const next = await withEpoch('readwrite', (store, result, epoch) => {
+      if (clear && expected !== null && expected !== epoch) return;
+      if (clear) store.clear();
+      else store.delete(activeKey);
+      store.put(epoch + 1, epochKey);
+      result(epoch + 1);
+    });
+    if (next !== null) {
+      channel?.postMessage(next);
+      try { localStorage.setItem(notice, String(next)); } catch { /* Resume also checks IndexedDB. */ }
+    }
+    return next;
+  }
+
   return {
-    last: () => transaction('readonly', (store, result) => {
+    onChange(listener) {
+      if (channel) channel.onmessage = listener;
+      else globalThis.addEventListener('storage', event => { if (event.key === notice) listener(); });
+    },
+    current: expected => withEpoch('readonly', (store, result, epoch) => result(expected === epoch)),
+    last: () => withEpoch('readonly', (store, result, epoch) => {
       const request = store.get(activeKey);
       request.onsuccess = () => {
         if (!request.result) return;
         const active = store.get(request.result);
-        active.onsuccess = () => result(active.result);
+        active.onsuccess = () => {
+          if (active.result?.key === request.result) result({ ...active.result, epoch });
+        };
       };
     }),
-    read: key => transaction('readonly', (store, result) => {
+    activate: (key, expected) => withEpoch('readwrite', (store, result, epoch) => {
+      if (epoch !== expected) return;
+      store.put(key, activeKey);
       const request = store.get(key);
-      request.onsuccess = () => result(request.result);
+      request.onsuccess = () => result({ record: request.result });
     }),
-    activate: key => transaction('readwrite', store => store.put(key, activeKey)),
-    deactivate: () => transaction('readwrite', store => store.delete(activeKey)),
-    write: record => transaction('readwrite', store => {
-      store.put(record, record.key);
-      store.put(record.key, activeKey);
-    }),
-    clear: key => transaction('readwrite', store => {
-      if (key) store.delete(key);
+    deactivate: () => invalidate(false),
+    clear: expected => invalidate(true, expected),
+    write: (record, expected) => withEpoch('readwrite', (store, result, epoch) => {
+      result(false);
+      if (epoch !== expected) return;
       const request = store.get(activeKey);
       request.onsuccess = () => {
-        if (request.result) store.delete(request.result);
-        store.delete(activeKey);
+        if (request.result !== record.key) return;
+        store.put(record, record.key);
+        result(true);
       };
     }),
   };

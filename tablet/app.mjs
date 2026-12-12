@@ -1,6 +1,6 @@
 import {
   arrangeExams, browseDate, calendarWeeks, createWeekWindow, dateHeading, dateLabel, defaultView, findEntries,
-  formatTimestamp, itemsFor, kinds, moveDate, noteFor, offsetDate, parseDate, shiftWeekWindow, todayKey,
+  formatTimestamp, googleAge, googleCoverage, googleCovered, itemsFor, kinds, moveDate, noteFor, offsetDate, parseDate, shiftWeekWindow, todayKey,
   weekdayLabels, windowWeeks,
 } from './calendar.mjs';
 import { createReaderSession, createSnapshotCache, driveScope, validClientId } from './drive.mjs';
@@ -11,15 +11,30 @@ const heading = document.querySelector('.calendar-heading');
 const configInput = byId('client-id');
 const connectionError = byId('connection-error');
 const configurationKey = 'DesktopAgendaTablet.webClientId';
+const viewKey = 'DesktopAgendaTablet.view';
 const privateDialogs = ['day-dialog', 'search-dialog', 'stickies-dialog', 'history-dialog'];
 const weekButtons = [...document.querySelectorAll('[data-weeks]')];
 let snapshot = null;
+let coverage = null;
 let focusDate = todayKey();
 let keyboardDate = focusDate;
 let openedDate = focusDate;
 let zoom = 100;
 let rows = null;
 let continuous = null;
+let fitWeek = true;
+try {
+  const saved = JSON.parse(localStorage.getItem(viewKey));
+  if (Number.isInteger(saved?.zoom) && saved.zoom >= 80 && saved.zoom <= 150 && saved.zoom % 10 === 0) zoom = saved.zoom;
+  if (weekButtons.some(button => Number(button.dataset.weeks) === saved?.rows)) rows = saved.rows;
+  if (typeof saved?.continuous === 'boolean') continuous = saved.continuous;
+  if (typeof saved?.fitWeek === 'boolean') fitWeek = saved.fitWeek;
+} catch { /* 기기 저장이 차단됐으면 기본 보기로 시작한다. */ }
+
+function rememberView() {
+  try { localStorage.setItem(viewKey, JSON.stringify({ rows, continuous, zoom, fitWeek })); }
+  catch { /* 현재 탭에서는 계속 사용할 수 있다. */ }
+}
 let lastDay = todayKey();
 let resizeFrame;
 let scrollFrame;
@@ -56,7 +71,12 @@ function view() {
 
 function visibleWeek() {
   const top = Math.max(0, heading.getBoundingClientRect().bottom);
-  return [...grid.querySelectorAll('.week-row')].find(row => row.getBoundingClientRect().bottom > top);
+  const rows = [...grid.querySelectorAll('.week-row')];
+  // A few remaining pixels of the previous week should not drive navigation.
+  return rows.find(row => {
+    const rect = row.querySelector('.day-cell').getBoundingClientRect();
+    return rect.bottom > top + Math.min(rect.height / 2, (window.innerHeight - top) / 2);
+  }) ?? rows.at(-1);
 }
 
 function scrollAnchor() {
@@ -91,7 +111,24 @@ function updateCalendarRange() {
   byId('calendar-range').textContent = first.dataset.firstDate + ' ~ ' + last.dataset.lastDate;
 }
 
-function renderCalendar(reset = false) {
+function revealDate(key) {
+  const cell = dayButton(key);
+  if (!cell) return;
+  const rect = cell.getBoundingClientRect();
+  const bounds = byId('calendar-scroll').getBoundingClientRect();
+  const top = Math.max(0, heading.getBoundingClientRect().bottom);
+  if (rect.bottom > window.innerHeight || rect.top < top || rect.left < bounds.left || rect.right > bounds.right) {
+    cell.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }
+  lastScrollY = window.scrollY;
+}
+
+function coverageLabel() {
+  return coverage ? 'Google 일정' + (coverage.estimated ? ' (추정)' : '') + ' ' + coverage.from + ' ~ ' + coverage.to
+    : 'Google 미조회 · 확인 가능한 수신 기간 없음';
+}
+
+function renderCalendar(reset = false, startAtFirstWeek = false) {
   const wasScrolling = grid.getBoundingClientRect().top < heading.getBoundingClientRect().bottom &&
     Boolean(grid.querySelector('.week-row'));
   const anchor = reset || !wasScrolling ? null : scrollAnchor();
@@ -100,7 +137,7 @@ function renderCalendar(reset = false) {
   const signature = [settings.mondayFirst, settings.rows, settings.pastWeeks].join('/');
   if (!settings.continuous) weekWindow = null;
   else if (reset || !weekWindow || signature !== viewSignature) {
-    weekWindow = createWeekWindow(anchor?.key ?? focusDate, settings);
+    weekWindow = createWeekWindow(anchor?.key ?? focusDate, settings, startAtFirstWeek);
   }
   viewSignature = signature;
   const weeks = weekWindow ? windowWeeks(weekWindow) : calendarWeeks(focusDate, settings);
@@ -119,8 +156,10 @@ function renderCalendar(reset = false) {
   byId('zoom-level').textContent = zoom + '%';
   byId('zoom-out').disabled = zoom <= 80;
   byId('zoom-in').disabled = zoom >= 150;
+  byId('fit-week').setAttribute('aria-pressed', String(fitWeek));
 
   grid.classList.toggle('week-numbers', settings.showWeekNumbers);
+  grid.classList.toggle('fit-week', fitWeek);
   const scale = zoom / 100;
   const base = Math.max(14, Math.min(22, settings.textSize * 1.25));
   const preferredRows = weekWindow ? settings.rows : weeks.length;
@@ -143,7 +182,7 @@ function renderCalendar(reset = false) {
     '--calendar-font': fontList(settings.fontName),
     '--grid-size': base * scale / 16 + 'rem',
     '--day-size': Math.max(15, base) * scale / 16 + 'rem',
-    '--cell-min': Math.max(6.6, 6.6 * scale) + 'rem',
+    '--cell-min': 6.6 * scale + 'rem',
     '--cell-height': rowHeight + 'px',
     '--day-head': dayHead + 'px',
     '--more-height': moreHeight + 'px',
@@ -154,7 +193,9 @@ function renderCalendar(reset = false) {
 
   const cells = document.createDocumentFragment();
   if (settings.showWeekNumbers) cells.append(el('span', 'weekday', '주'));
-  for (const title of weekdayLabels(settings.mondayFirst)) cells.append(el('span', 'weekday', title));
+  for (const title of weekdayLabels(settings.mondayFirst)) {
+    cells.append(el('span', 'weekday', fitWeek && window.innerWidth < 720 ? title[0] : title));
+  }
   weekLayout = { settings, current: todayKey(), capacity, scale };
   const rows = renderWeekRows(weeks);
   cells.append(rows.fragment);
@@ -164,7 +205,7 @@ function renderCalendar(reset = false) {
   if (focusedKey) dayButton(shownKeys.has(focusedKey) ? focusedKey : keyboardDate)?.focus({ preventScroll: true });
   byId('coverage').hidden = !snapshot;
   if (snapshot) {
-    byId('coverage').textContent = '일정 사본 범위 ' + snapshot.dateFrom + ' ~ ' + snapshot.dateTo + ' · 메모는 다른 날짜도 조회할 수 있습니다.';
+    byId('coverage').textContent = coverageLabel() + ' · PC 활동 ' + snapshot.dateFrom + ' ~ ' + snapshot.dateTo + ' · 메모는 다른 날짜도 조회할 수 있습니다.';
   }
   if (reset && wasScrolling) window.scrollTo(0, 0);
   restoreAnchor(anchor);
@@ -204,12 +245,13 @@ function renderWeekRows(weeks) {
       row.append(bar);
     }
     const newMonth = settings.continuous && dates.find(day => day.date.getUTCDate() === 1);
-    const outside = snapshot && row.dataset.lastDate > snapshot.dateTo;
-    if (newMonth || outside) {
+    const outside = snapshot && dates.filter(day => !googleCovered(coverage, day.key));
+    if (newMonth || outside?.length) {
       const note = el('div', 'week-caption');
       if (newMonth) note.append(el('strong', '', calendarLabel(newMonth.key)));
-      if (outside) {
-        note.append(el('span', 'week-coverage', snapshot.dateTo + ' 이후 날짜는 Google 일정 사본이 없습니다.'));
+      if (outside?.length) {
+        const days = outside.length === dates.length ? '이번 주' : outside.map(day => day.key.slice(5)).join(', ');
+        note.append(el('span', 'week-coverage', 'Google 미조회 · ' + days));
       }
       row.append(note);
     }
@@ -270,7 +312,9 @@ function queueCalendarScroll() {
     if (grid.getBoundingClientRect().top < heading.getBoundingClientRect().bottom) {
       const row = visibleWeek();
       if (row) {
-        byId('calendar-title').textContent = calendarLabel(row.dataset.firstDate);
+        const first = row.dataset.firstDate;
+        const key = first <= focusDate && focusDate <= row.dataset.lastDate ? focusDate : offsetDate(first, 3);
+        byId('calendar-title').textContent = calendarLabel(key || first);
         if (!grid.contains(document.activeElement) && dayButton(keyboardDate)?.closest('.week-row') !== row) {
           const previous = dayButton(keyboardDate);
           if (previous) previous.tabIndex = -1;
@@ -312,8 +356,10 @@ function renderCell({ date, key, outside, supported }, settings, current, items,
   if (items.length) labels.push('일정 ' + items.length + '개');
   cell.setAttribute('aria-label', labels.join(', '));
   const dayTop = el('span', 'day-top');
-  const dateText = date.getUTCDate() === 1 && settings.dateFormat === 0
-    ? (date.getUTCMonth() + 1) + '월 1일' : dateLabel(date, settings.dateFormat);
+  const compact = fitWeek && window.innerWidth < 720;
+  const dateText = compact ? dateLabel(date, date.getUTCDate() === 1 ? 1 : 0)
+    : date.getUTCDate() === 1 && settings.dateFormat === 0
+      ? (date.getUTCMonth() + 1) + '월 1일' : dateLabel(date, settings.dateFormat);
   const number = el('span', 'day-number', dateText);
   if (date.getUTCDate() === 1) number.classList.add('first-of-month');
   dayTop.append(number);
@@ -321,7 +367,9 @@ function renderCell({ date, key, outside, supported }, settings, current, items,
   if (settings.showLunar && lunar) dayTop.append(el('span', 'lunar', lunar.replace(/^\s*·\s*/, '')));
   cell.append(dayTop);
   const localItems = items.filter(item => item.kind !== 'exam').flatMap(item => {
-    if (item.kind !== 'math' || !item.subjects.length) return [{ item, label: item.label }];
+    if (item.kind !== 'math' || !item.subjects.length || (item.subjects.length === 1 && item.label.includes(item.subjects[0]))) {
+      return [{ item, label: item.label }];
+    }
     return item.subjects.map(subject => ({ item, label: [item.school, subject].filter(Boolean).join(' ') }));
   }).sort((a, b) => {
     const order = { math: 0, preparation: 0, remark: 1, activity: 1 };
@@ -382,7 +430,8 @@ function focusDay(key) {
   focusDate = key;
   keyboardDate = key;
   renderCalendar(true);
-  dayButton(key)?.focus();
+  dayButton(key)?.focus({ preventScroll: true });
+  revealDate(key);
 }
 
 function renderDay(key) {
@@ -391,8 +440,9 @@ function renderDay(key) {
   content.replaceChildren();
   const note = noteFor(snapshot, key);
   const items = itemsFor(snapshot, key);
-  const outside = snapshot && (key < snapshot.dateFrom || key > snapshot.dateTo);
-  if (outside) content.append(el('p', 'day-coverage', '이 날짜의 Google 일정 사본이 없습니다.'));
+  const outside = snapshot && !googleCovered(coverage, key);
+  if (outside) content.append(el('p', 'day-coverage', 'Google 미조회 · 이 날짜의 Google 일정은 확인할 수 없습니다.'));
+  else if (coverage?.estimated) content.append(el('p', 'day-coverage', '이전 PC 사본입니다. Google 조회 기간은 수신 시각을 기준으로 추정했습니다.'));
   if (note?.text) {
     const section = el('section', 'day-section');
     const heading = el('h3', '', note.completed ? '메모 · 완료' : '메모');
@@ -416,10 +466,11 @@ function renderDay(key) {
       label.style.color = item.ink;
       row.style.setProperty('--event-color', item.color);
       if (item.completed) label.classList.add('completed');
-      const detail = [kinds[item.kind], item.school, item.allDay && '종일', item.completed && '완료'].filter(Boolean).join(' · ');
+      const detail = [kinds[item.kind], !item.label.includes(item.school) && item.school, item.allDay && '종일', item.completed && '완료'].filter(Boolean).join(' · ');
       row.append(label, el('p', 'item-detail', detail));
       if (item.details) row.append(el('p', 'item-detail', item.details));
-      if (item.subjects.length) row.append(el('p', 'item-detail', item.subjects.join(', ')));
+      const subjects = item.subjects.filter(subject => !item.label.includes(subject) && !item.details.includes(subject));
+      if (subjects.length) row.append(el('p', 'item-detail', subjects.join(', ')));
       list.append(row);
     }
     section.append(el('h3', '', '일정'), list);
@@ -442,26 +493,45 @@ function renderSearch() {
   const container = byId('search-results');
   const query = byId('search-query').value.trim();
   container.replaceChildren();
+  byId('search-coverage').textContent = coverageLabel() + ' · 메모는 전체 날짜에서 찾습니다.';
   if (!query) return;
-  const results = findEntries(snapshot, query);
+  const from = byId('search-from').value;
+  const to = byId('search-to').value;
+  if (from && to && from > to) {
+    container.append(el('p', 'form-error', '종료일은 시작일과 같거나 나중이어야 합니다.'));
+    return;
+  }
+  const results = findEntries(snapshot, query, { from, to, pastFirst: byId('past-first').checked });
   if (!results.length) {
     container.append(el('p', 'empty-content', '검색 결과가 없습니다.'));
     return;
   }
   const list = el('ul', 'result-list');
-  for (const result of results.slice(0, 150)) {
-    const row = el('li');
-    const button = el('button', '');
-    button.type = 'button';
-    button.dataset.resultDate = result.key;
-    button.append(el('strong', '', result.title), el('small', '', dateHeading(result.key)));
-    if (result.detail) button.append(el('span', 'one-line', result.detail));
-    row.append(button);
-    list.append(row);
+  const count = el('p', 'subtle');
+  const more = el('button', '');
+  more.id = 'search-more';
+  more.type = 'button';
+  function appendPage() {
+    const start = list.childElementCount;
+    for (const result of results.slice(start, start + 50)) {
+      const row = el('li');
+      const button = el('button', '');
+      button.type = 'button';
+      button.dataset.resultDate = result.key;
+      button.append(el('strong', '', result.title), el('small', '', dateHeading(result.key)));
+      if (result.detail) button.append(el('span', 'one-line', result.detail));
+      row.append(button);
+      list.append(row);
+    }
+    const remaining = results.length - list.childElementCount;
+    count.textContent = '검색 결과 ' + results.length + '개' + (remaining ? ' 중 ' + list.childElementCount + '개 표시' : '');
+    more.hidden = !remaining;
+    more.textContent = '다음 ' + Math.min(remaining, 50) + '개 더보기';
+    if (start) list.children[start].firstElementChild.focus({ preventScroll: true });
   }
-  container.append(el('p', 'subtle', results.length > 150
-    ? '검색 결과 ' + results.length + '개 중 150개 · 검색어를 추가하면 범위를 좁힐 수 있습니다.'
-    : '검색 결과 ' + results.length + '개'), list);
+  more.addEventListener('click', appendPage);
+  appendPage();
+  container.append(count, list, more);
 }
 
 function renderStickies() {
@@ -521,10 +591,14 @@ function updateSession(state) {
   const anchor = grid.getBoundingClientRect().top < heading.getBoundingClientRect().bottom ? scrollAnchor() : null;
   snapshot = state.snapshot;
   if (previous !== snapshot) {
+    coverage = googleCoverage(snapshot);
     if (!snapshot) {
       for (const id of privateDialogs) if (byId(id).open) byId(id).close();
       for (const id of ['day-content', 'search-results', 'stickies-content', 'history-content']) byId(id).replaceChildren();
-      byId('search-query').value = '';
+      byId('search-form').reset();
+      byId('search-coverage').textContent = '';
+      byId('coverage').textContent = '';
+      byId('day-title').textContent = '';
     }
     renderCalendar();
     if (byId('day-dialog').open) renderDay(openedDate);
@@ -534,6 +608,7 @@ function updateSession(state) {
   }
   renderStatus(state);
   if (anchor) restoreAnchor(anchor);
+  else if (!previous && snapshot && !document.querySelector('dialog[open]')) revealDate(focusDate);
 }
 
 function renderStatus(state) {
@@ -543,7 +618,15 @@ function renderStatus(state) {
   const messages = [];
   if (state.message) messages.push(state.message);
   if (state.snapshot) messages.push('PC에서 올린 시각 ' + formatTimestamp(state.snapshot.createdUtc));
-  if (state.snapshot?.googleUpdatedUtc) messages.push('Google 일정 확인 ' + formatTimestamp(state.snapshot.googleUpdatedUtc));
+  const age = byId('google-age');
+  age.hidden = !state.snapshot;
+  age.textContent = '';
+  if (state.snapshot) {
+    const { label, stale } = googleAge(state.snapshot.googleUpdatedUtc);
+    age.classList.toggle('stale', stale);
+    const action = session.connected ? '새로 고침' : 'Google 다시 연결';
+    age.textContent = label + (stale ? ' · PC에서 Google 일정을 동기화하고 사본을 올린 뒤 여기서 ‘' + action + '’을 누르세요.' : '');
+  }
   if (!navigator.onLine && !state.snapshot) messages.push('온라인에서 Google을 연결해 PC 사본을 가져오세요.');
   byId('status-message').textContent = messages.join(' · ');
   byId('connection-open').textContent = state.account ? 'Google 연결 관리' : 'Google 연결';
@@ -628,6 +711,7 @@ function connectedRefresh() {
     renderCalendar();
   }
   if (navigator.onLine && document.visibilityState === 'visible') void session.refresh();
+  else void session.checkAccount();
 }
 
 function scrollAncestor(target, axis, amount) {
@@ -674,20 +758,30 @@ byId('disconnect').addEventListener('click', async () => {
 byId('refresh').addEventListener('click', connectedRefresh);
 for (const [id, direction] of [['previous', -1], ['next', 1]]) {
   byId(id).addEventListener('click', () => {
-    focusDate = moveDate(navigationDate(), direction, view().continuous);
+    const rolling = view().continuous;
+    const scrolled = rolling && grid.getBoundingClientRect().top < heading.getBoundingClientRect().bottom;
+    const first = rolling && visibleWeek()?.dataset.firstDate;
+    focusDate = moveDate(first || navigationDate(), direction, rolling);
     keyboardDate = focusDate;
-    renderCalendar(true);
+    renderCalendar(true, rolling);
+    if (scrolled) {
+      const firstCell = grid.querySelector('.day-cell');
+      if (firstCell) window.scrollBy(0, firstCell.getBoundingClientRect().top - heading.getBoundingClientRect().height - 8);
+    }
+    revealDate(focusDate);
   });
 }
 byId('today').addEventListener('click', () => {
   focusDate = todayKey();
   keyboardDate = focusDate;
   renderCalendar(true);
+  revealDate(focusDate);
 });
 for (const [id, mode] of [['continuous', true], ['month', false]]) {
   byId(id).addEventListener('click', () => {
     focusDate = navigationDate();
     continuous = mode;
+    rememberView();
     renderCalendar();
   });
 }
@@ -696,15 +790,29 @@ for (const button of weekButtons) {
     focusDate = navigationDate();
     rows = Number(button.dataset.weeks);
     continuous = true;
+    rememberView();
     renderCalendar();
   });
 }
 for (const [id, step] of [['zoom-out', -10], ['zoom-in', 10]]) {
   byId(id).addEventListener('click', () => {
     zoom = Math.min(150, Math.max(80, zoom + step));
+    rememberView();
     renderCalendar();
   });
 }
+byId('fit-week').addEventListener('click', () => {
+  fitWeek = !fitWeek;
+  rememberView();
+  renderCalendar();
+});
+byId('reset-view').addEventListener('click', () => {
+  rows = continuous = null;
+  zoom = 100;
+  fitWeek = true;
+  try { localStorage.removeItem(viewKey); } catch { /* 현재 탭에서 초기화한다. */ }
+  renderCalendar();
+});
 byId('jump-open').addEventListener('click', () => {
   byId('jump-value').value = navigationDate();
   byId('jump-error').hidden = true;
@@ -747,6 +855,7 @@ byId('search-open').addEventListener('click', () => {
   byId('search-dialog').showModal();
 });
 byId('search-form').addEventListener('submit', event => { event.preventDefault(); renderSearch(); });
+for (const id of ['search-from', 'search-to', 'past-first']) byId(id).addEventListener('change', renderSearch);
 byId('search-results').addEventListener('click', event => {
   const key = event.target.closest('[data-result-date]')?.dataset.resultDate;
   if (!key) return;

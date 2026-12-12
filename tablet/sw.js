@@ -1,6 +1,6 @@
 const scope = self.registration.scope;
 const prefix = 'desktopagenda-tablet-shell-' + encodeURIComponent(new URL(scope).pathname) + '-';
-const build = 'bd0c0e78dad5e709';
+const build = '3e2f8783faf521cb';
 const cacheName = prefix + build;
 const localSource = build.startsWith('__');
 const shell = ['./index.html', './style.css', './app.mjs', './calendar.mjs', './drive.mjs',
